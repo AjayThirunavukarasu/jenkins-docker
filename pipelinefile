@@ -1,40 +1,108 @@
+
 pipeline {
     agent any
 
     environment {
         IMAGE_NAME = "static-site"
         CONTAINER_NAME = "static-container"
+
+        PROD_HOST = "52.66.236.35"
+        PROD_USER = "ubuntu"
+
+        IMAGE_TAG = "build-${BUILD_NUMBER}"
     }
 
     stages {
 
         stage('Clone Code') {
             steps {
-                git 'https://github.com/your-username/static-site.git'
+                git 'https://github.com/AjayThirunavukarasu/jenkins-docker.git'
             }
         }
 
         stage('Build Docker Image') {
             steps {
-                sh 'docker build -t $IMAGE_NAME .'
-            }
-        }
-
-        stage('Stop Old Container') {
-            steps {
                 sh '''
-                docker stop $CONTAINER_NAME || true
-                docker rm $CONTAINER_NAME || true
+                    docker build -t ${IMAGE_NAME}:${IMAGE_TAG} .
+
+                    docker save ${IMAGE_NAME}:${IMAGE_TAG} -o image.tar
                 '''
             }
         }
 
-        stage('Run Container') {
+        stage('Transfer Image to Production') {
             steps {
-                sh '''
-                docker run -d -p 80:80 --name $CONTAINER_NAME $IMAGE_NAME
-                '''
+                sshagent(credentials: ['docker-server-ssh']) {
+                    sh '''
+                        scp -o StrictHostKeyChecking=no \
+                        image.tar \
+                        ${PROD_USER}@${PROD_HOST}:/tmp/image.tar
+                    '''
+                }
             }
+        }
+
+        stage('Deploy to Production') {
+    steps {
+        sshagent(credentials: ['docker-server-ssh']) {
+            sh '''
+                ssh -o StrictHostKeyChecking=no \
+                ${PROD_USER}@${PROD_HOST} \
+                "bash -s" <<ENDSSH
+
+                set -e
+
+                echo "Loading Docker Image..."
+
+                sudo docker load -i /tmp/image.tar
+
+                echo "Stopping Old Container..."
+
+                sudo docker stop ${CONTAINER_NAME} || true
+                sudo docker rm ${CONTAINER_NAME} || true
+
+                echo "Starting New Container..."
+
+                sudo docker run -d \
+                    -p 80:80 \
+                    --name ${CONTAINER_NAME} \
+                    --restart unless-stopped \
+                    ${IMAGE_NAME}:${IMAGE_TAG}
+
+                rm -f /tmp/image.tar
+
+                echo "Deployment Successful!"
+
+ENDSSH
+            '''
+        }
+    }
+}
+
+        stage('Verify Production') {
+            steps {
+                sshagent(credentials: ['docker-server-ssh']) {
+                    sh '''
+                        ssh -o StrictHostKeyChecking=no \
+                        ${PROD_USER}@${PROD_HOST} \
+                        "sudo docker ps --filter name=${CONTAINER_NAME}"
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Production Deployment Successful!'
+        }
+
+        failure {
+            echo 'Production Deployment Failed!'
+        }
+
+        always {
+            sh 'rm -f image.tar'
         }
     }
 }
